@@ -1,0 +1,53 @@
+{
+    "name": "justinholtweb/craft-erpy-unit4",
+    "description": "Unit4 ERP connector for Erpy.",
+    "version": "5.0.0",
+    "type": "craft-plugin",
+    "keywords": [
+        "craftcms",
+        "craft-plugin",
+        "craft-commerce",
+        "erpy",
+        "erp",
+        "unit4",
+        "erpx",
+        "integration"
+    ],
+    "license": "proprietary",
+    "authors": [
+        {
+            "name": "Justin Holt",
+            "homepage": "https://justinholt.com"
+        }
+    ],
+    "support": {
+        "email": "justin@justinholt.com"
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "require": {
+        "php": "^8.2",
+        "craftcms/cms": "^5.3.0",
+        "justinholtweb/craft-erpy": "^5.0.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "justinholtweb\\erpyunit4\\": "src/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "craftcms/plugin-installer": true,
+            "yiisoft/yii2-composer": true
+        }
+    },
+    "extra": {
+        "name": "Erpy for Unit4",
+        "handle": "erpy-unit4",
+        "developer": "Justin Holt",
+        "developerUrl": "https://justinholt.com",
+        "documentationUrl": "https://github.com/justinholtweb/craft-erpy-unit4/blob/main/README.md",
+        "changelogUrl": "https://raw.githubusercontent.com/justinholtweb/craft-erpy-unit4/main/CHANGELOG.md",
+        "class": "justinholtweb\\erpyunit4\\Plugin"
+    }
+}
