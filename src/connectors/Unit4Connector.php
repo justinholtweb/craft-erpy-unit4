@@ -38,6 +38,10 @@ use justinholtweb\erpy\models\canonical\ErpStock;
  * and any field this connector reads can be corrected on Erpy's mapping screen with a rule
  * targeting the canonical field. That is not a shortcut — it is the only design that survives
  * contact with a real Unit4 implementation.
+ *
+ * The changed-since query parameter is a setting for the same reason (`lastChangedFrom` on ERPx).
+ * Capabilities are static, so delta stays declared; blanking the setting makes every delta sync
+ * a full read, which is slower but cannot miss a record.
  */
 class Unit4Connector extends Connector
 {
@@ -111,6 +115,10 @@ class Unit4Connector extends Connector
             Field::text('stockResource', Craft::t('erpy', 'Stock'), ['default' => 'v1/inventory/balances']),
             Field::text('customersResource', Craft::t('erpy', 'Customers'), ['default' => 'v1/customers']),
             Field::text('ordersResource', Craft::t('erpy', 'Sales orders'), ['default' => 'v1/salesorders']),
+            Field::text('modifiedSinceParam', Craft::t('erpy', 'Changed-since parameter'), [
+                'default' => 'lastChangedFrom',
+                'instructions' => Craft::t('erpy', 'The query parameter your estate filters on for records changed since a moment, sent with a UTC timestamp on every delta sync. Ask your implementation partner what yours is called. Leave blank if there is none: every sync then reads everything, which is slower but misses nothing.'),
+            ]),
             Field::text('probeResource', Craft::t('erpy', 'Resource to test with'), [
                 'default' => 'v1/products',
                 'instructions' => Craft::t('erpy', 'Used by the Test button. Any resource this user can read.'),
@@ -172,12 +180,14 @@ class Unit4Connector extends Connector
     protected function fetchProducts(FetchCriteria $criteria): Page
     {
         return $this->page((string)$this->setting('productsResource', 'v1/products'), $criteria, Entity::PRODUCT, function(array $row): ErpProduct {
+            $status = $this->productStatus($row);
+
             return new ErpProduct([
                 'sku' => (string)($row['productId'] ?? $row['id'] ?? $row['code'] ?? ''),
                 'name' => (string)($row['name'] ?? $row['description'] ?? ''),
                 'description' => $row['longDescription'] ?? null,
-                'enabled' => ($row['status'] ?? 'N') === 'N' || ($row['active'] ?? true) === true,
-                'blocked' => ($row['status'] ?? 'N') === 'C',
+                'enabled' => $status['enabled'],
+                'blocked' => $status['blocked'],
                 'category' => $row['productGroup'] ?? $row['group'] ?? null,
                 'unitOfMeasure' => $row['unit'] ?? null,
                 'price' => isset($row['price']) ? (float)$row['price'] : null,
@@ -274,6 +284,19 @@ class Unit4Connector extends Connector
         }
 
         $resource = (string)$this->setting('ordersResource', 'v1/salesorders');
+        $reference = mb_substr($document->orderNumber, 0, 50);
+
+        // `customerReference` carries the Commerce order number, so a retried job asks before it
+        // creates rather than leaving two sales orders behind.
+        $existing = $this->findOrder($resource, $reference);
+
+        if ($existing !== null && $remoteId === null) {
+            return PushResult::alreadyExists(
+                (string)($existing['id'] ?? $existing['orderId'] ?? $existing['orderNumber'] ?? ''),
+                isset($existing['orderNumber']) ? (string)$existing['orderNumber'] : null,
+            );
+        }
+
         $lines = [];
 
         foreach ($document->lines as $line) {
@@ -289,7 +312,7 @@ class Unit4Connector extends Connector
         $payload = array_filter([
             'companyId' => (string)$this->setting('company'),
             'customerId' => $document->customerCode,
-            'customerReference' => mb_substr($document->orderNumber, 0, 50),
+            'customerReference' => $reference,
             'orderDate' => ($document->orderedAt ?? new DateTime())->format('Y-m-d'),
             'currency' => $document->currency,
             'description' => $document->customerNote,
@@ -316,9 +339,98 @@ class Unit4Connector extends Connector
             : PushResult::failed(Craft::t('erpy', 'Unit4 accepted the order but returned no identifier.'));
     }
 
+    /**
+     * The sales order already carrying this reference, if Unit4 has one.
+     *
+     * The reference is sent as a query filter, but every returned row is checked against it too:
+     * an estate that does not filter on `customerReference` ignores the parameter and answers
+     * with its first page of orders, and taking the first of those as "this order" would mark a
+     * sale delivered that never was. A lookup that fails returns null and the order is created,
+     * which is what happened before the check existed.
+     */
+    private function findOrder(string $resource, string $reference): ?array
+    {
+        if ($resource === '' || $reference === '') {
+            return null;
+        }
+
+        $response = $this->transport()->get($resource, $this->companyQuery([
+            'customerReference' => $reference,
+            'pageSize' => 10,
+        ]));
+
+        if (!$response->ok()) {
+            return null;
+        }
+
+        $body = $response->json_();
+        $rows = $body['data'] ?? $body['items'] ?? $body['value'] ?? $body['results'] ?? $body;
+
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            if (is_array($row) && (string)($row['customerReference'] ?? $row['externalReference'] ?? '') === $reference) {
+                return $row;
+            }
+        }
+
+        return null;
+    }
+
     // ---------------------------------------------------------------------------------------
     // Plumbing
     // ---------------------------------------------------------------------------------------
+
+    /**
+     * Whether a product is sellable, from whichever status field this estate's resource has.
+     *
+     * Unit4's own convention is a one-letter `status`: `N` active, `P` parked (temporarily
+     * stopped), `C` closed. Some resources spell it out, and some expose booleans instead —
+     * `active`/`isActive`, `blocked`, `closed`. Every one present is read and any that says no
+     * wins; only a row carrying none of them is taken as enabled. A different field entirely is
+     * a mapping rule targeting `enabled`.
+     *
+     * @return array{enabled: bool, blocked: bool}
+     */
+    private function productStatus(array $row): array
+    {
+        $enabled = true;
+        $blocked = false;
+
+        if (isset($row['status']) && is_scalar($row['status'])) {
+            $status = strtolower(trim((string)$row['status']));
+
+            if (in_array($status, ['c', 'closed', 'inactive', 'discontinued'], true)) {
+                $enabled = false;
+                $blocked = true;
+            } elseif (in_array($status, ['p', 'parked', 'blocked', 'suspended'], true)) {
+                $enabled = false;
+            }
+        }
+
+        foreach (['active', 'isActive'] as $field) {
+            if (array_key_exists($field, $row) && $row[$field] !== null && !$this->truthy($row[$field])) {
+                $enabled = false;
+            }
+        }
+
+        foreach (['blocked', 'isBlocked', 'closed', 'isClosed'] as $field) {
+            if (array_key_exists($field, $row) && $this->truthy($row[$field])) {
+                $enabled = false;
+                $blocked = true;
+            }
+        }
+
+        return ['enabled' => $enabled, 'blocked' => $blocked];
+    }
+
+    /** A boolean as Unit4 sends one: a real bool, 1/0, or "true"/"false". */
+    private function truthy(mixed $value): bool
+    {
+        if (is_string($value)) {
+            return in_array(strtolower(trim($value)), ['true', '1', 'yes', 'y'], true);
+        }
+
+        return (bool)$value;
+    }
 
     private function page(string $resource, FetchCriteria $criteria, string $entity, callable $make, bool $delta = true): Page
     {
@@ -336,8 +448,17 @@ class Unit4Connector extends Connector
             'page' => $pageNumber,
         ], $criteria->filters));
 
+        $sinceParam = trim((string)$this->setting('modifiedSinceParam', 'lastChangedFrom'));
+
         if ($delta && $criteria->since instanceof DateTimeInterface) {
-            $query['lastChangedFrom'] = $criteria->since->format('Y-m-d\TH:i:s\Z');
+            if ($sinceParam !== '') {
+                // The `Z` is a promise that the time is UTC, so it has to be made true rather
+                // than printed next to a site-local time.
+                $since = DateTime::createFromInterface($criteria->since)->setTimezone(new \DateTimeZone('UTC'));
+                $query[$sinceParam] = $since->format('Y-m-d\TH:i:s\Z');
+            } elseif ($pageNumber === 1) {
+                $this->note(Craft::t('erpy', 'No changed-since parameter is configured, so this delta sync read everything.'));
+            }
         }
 
         $response = $this->transport()->get($resource, $query);

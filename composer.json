@@ -14,6 +14,7 @@
         "integration"
     ],
     "license": "proprietary",
+    "homepage": "https://justinholt.com/plugins/craft-erpy",
     "authors": [
         {
             "name": "Justin Holt",
@@ -21,7 +22,10 @@
         }
     ],
     "support": {
-        "email": "justin@justinholt.com"
+        "email": "justin@justinholt.com",
+        "docs": "https://justinholt.com/plugins/craft-erpy/docs/unit4",
+        "source": "https://github.com/justinholtweb/craft-erpy-unit4",
+        "issues": "https://github.com/justinholtweb/craft-erpy-unit4/issues"
     },
     "minimum-stability": "stable",
     "prefer-stable": true,
@@ -46,7 +50,7 @@
         "handle": "erpy-unit4",
         "developer": "Justin Holt",
         "developerUrl": "https://justinholt.com",
-        "documentationUrl": "https://github.com/justinholtweb/craft-erpy-unit4/blob/main/README.md",
+        "documentationUrl": "https://justinholt.com/plugins/craft-erpy/docs/unit4",
         "changelogUrl": "https://raw.githubusercontent.com/justinholtweb/craft-erpy-unit4/main/CHANGELOG.md",
         "class": "justinholtweb\\erpyunit4\\Plugin"
     }
